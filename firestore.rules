@@ -1,0 +1,121 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helper functions
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    
+    // Admin check - include email override
+    function isAdmin() { 
+      return isSignedIn() && (
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin') ||
+        (request.auth.token.email == 'elite.app11@gmail.com' && request.auth.token.email_verified == true)
+      );
+    }
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // User profiles
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isOwner(userId);
+      allow update: if isSignedIn() && (
+        isOwner(userId) || 
+        incoming().diff(existing()).affectedKeys().hasAny(['totalViews', 'followersCount', 'followingCount', 'likesCount', 'followers', 'following', 'monetizationStatus', 'username', 'displayName', 'bio', 'photoURL']) ||
+        isAdmin()
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Follow Requests
+    match /followRequests/{requestId} {
+      allow list: if isSignedIn() && (resource.data.requesterId == request.auth.uid || resource.data.targetId == request.auth.uid);
+      allow get: if isSignedIn() && (
+        (resource != null && (resource.data.requesterId == request.auth.uid || resource.data.targetId == request.auth.uid)) ||
+        (requestId.size() > 20 && (requestId.matches('.*' + request.auth.uid + '.*')))
+      );
+      allow create: if isSignedIn() && isOwner(incoming().requesterId);
+      allow update: if isSignedIn() && (isOwner(existing().targetId) || isOwner(incoming().targetId) || isAdmin());
+      allow delete: if isSignedIn() && (isOwner(existing().requesterId) || isOwner(existing().targetId) || isAdmin());
+    }
+
+    // Posts
+    match /posts/{postId} {
+      // Allow reading if public, or if owner, or if following private author
+      allow read: if isSignedIn() && (
+        get(/databases/$(database)/documents/users/$(resource.data.authorId)).data.isPrivate == false ||
+        resource.data.authorId == request.auth.uid ||
+        request.auth.uid in get(/databases/$(database)/documents/users/$(resource.data.authorId)).data.followers ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && isOwner(incoming().authorId);
+      allow update: if isSignedIn() && (
+        isOwner(existing().authorId) || 
+        incoming().diff(existing()).affectedKeys().hasAny(['likesCount', 'commentsCount', 'likes', 'views', 'viewsCount']) ||
+        isAdmin()
+      );
+      allow delete: if isSignedIn() && (isOwner(existing().authorId) || isAdmin());
+    }
+
+    // Comments
+    match /posts/{postId}/comments/{commentId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn();
+      allow delete: if isSignedIn() && (isOwner(existing().authorId) || isOwner(get(/databases/$(database)/documents/posts/$(postId)).data.authorId) || isAdmin());
+    }
+
+    // Stories
+    match /stories/{storyId} {
+      allow read: if isSignedIn() && (
+        get(/databases/$(database)/documents/users/$(resource.data.authorId)).data.isPrivate == false ||
+        resource.data.authorId == request.auth.uid ||
+        request.auth.uid in get(/databases/$(database)/documents/users/$(resource.data.authorId)).data.followers ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && isOwner(incoming().authorId);
+      allow update: if isSignedIn();
+      allow delete: if isSignedIn() && (isOwner(existing().authorId) || isAdmin());
+    }
+
+    // Chats
+    match /chats/{chatId} {
+      allow read: if isSignedIn() && request.auth.uid in existing().participants;
+      allow create: if isSignedIn() && request.auth.uid in incoming().participants;
+      allow update: if isSignedIn() && request.auth.uid in existing().participants;
+    }
+
+    // Messages
+    match /chats/{chatId}/messages/{messageId} {
+      allow read: if isSignedIn() && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+      allow create: if isSignedIn() && isOwner(incoming().senderId);
+    }
+
+    // Reports
+    match /reports/{reportId} {
+      allow create: if isSignedIn();
+      allow read, update, delete: if isAdmin();
+    }
+
+    // Verification Requests
+    match /verificationRequests/{requestId} {
+      allow create: if isSignedIn() && isOwner(incoming().userId);
+      allow read, update, delete: if isAdmin();
+    }
+
+    // Notifications
+    match /notifications/{notificationId} {
+      allow list: if isSignedIn() && resource.data.recipientId == request.auth.uid;
+      allow get: if isSignedIn() && (resource.data.recipientId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn();
+      allow update: if isSignedIn() && (isOwner(existing().recipientId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isSignedIn() && (isOwner(existing().recipientId) || isAdmin());
+    }
+  }
+}
